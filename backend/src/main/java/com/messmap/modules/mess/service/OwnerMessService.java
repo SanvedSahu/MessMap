@@ -8,8 +8,11 @@ import com.messmap.modules.mess.entity.FoodType;
 import com.messmap.modules.mess.entity.Mess;
 import com.messmap.modules.mess.entity.MessStatus;
 import com.messmap.modules.mess.entity.OperatingStatus;
+import com.messmap.modules.mess.entity.SuspensionReviewRequest;
+import com.messmap.modules.mess.entity.SuspensionReviewStatus;
 import com.messmap.modules.mess.repository.FacilityRepository;
 import com.messmap.modules.mess.repository.MessRepository;
+import com.messmap.modules.mess.repository.SuspensionReviewRequestRepository;
 import com.messmap.modules.user.entity.User;
 import com.messmap.modules.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -18,6 +21,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -34,6 +38,8 @@ public class OwnerMessService {
     private final MessRepository messRepository;
     private final UserRepository userRepository;
     private final FacilityRepository facilityRepository;
+    private final SuspensionReviewRequestRepository suspensionReviewRequestRepository;
+    private final com.messmap.modules.notification.service.NotificationService notificationService;
 
     /**
      * Create a new mess profile associated with the authenticated mess owner.
@@ -56,6 +62,8 @@ public class OwnerMessService {
         if (phone == null || phone.isBlank()) {
             throw new BadRequestException("Contact phone number is required");
         }
+
+        validateCoordinates(request.getLatitude(), request.getLongitude());
 
         FoodType foodType = request.getEffectiveFoodType();
 
@@ -150,6 +158,11 @@ public class OwnerMessService {
         log.info("Updating mess profile: ownerId={}, messId={}, isAdmin={}", ownerId, messId, isAdmin);
         Mess mess = resolveTargetMess(ownerId, messId, isAdmin, "update");
 
+        // Prevent modification of removed mess
+        if (mess.getStatus() == MessStatus.REMOVED) {
+            throw new BadRequestException("This mess listing has been removed by an administrator and cannot be modified or reopened.");
+        }
+
         if (request.getName() != null && !request.getName().isBlank()) {
             mess.setName(request.getName().trim());
         }
@@ -201,16 +214,31 @@ public class OwnerMessService {
         if (request.getCapacity() != null) {
             mess.setCapacity(request.getCapacity());
         }
-        if (request.getLatitude() != null) {
+        if (request.getLatitude() != null || request.getLongitude() != null) {
+            validateCoordinates(request.getLatitude(), request.getLongitude());
             mess.setLatitude(request.getLatitude());
-        }
-        if (request.getLongitude() != null) {
             mess.setLongitude(request.getLongitude());
         }
         if (request.getHeroImage() != null) {
             mess.setHeroImage(request.getHeroImage().trim());
         }
+        boolean shouldTriggerOpenNotification = false;
         if (request.getOperatingStatus() != null) {
+            OperatingStatus previousStatus = mess.getOperatingStatus();
+            if (request.getOperatingStatus() == OperatingStatus.OPEN) {
+                if (mess.getStatus() == MessStatus.SUSPENDED) {
+                    throw new BadRequestException("Cannot open mess: The listing is currently suspended by an administrator.");
+                }
+                if (mess.getStatus() == MessStatus.REMOVED) {
+                    throw new BadRequestException("Cannot open mess: The listing has been removed by an administrator.");
+                }
+                if (mess.getStatus() != MessStatus.APPROVED) {
+                    throw new BadRequestException("Cannot open mess: The listing must be approved by an administrator before opening.");
+                }
+                if (previousStatus != OperatingStatus.OPEN && mess.getStatus() == MessStatus.APPROVED) {
+                    shouldTriggerOpenNotification = true;
+                }
+            }
             mess.setOperatingStatus(request.getOperatingStatus());
         }
 
@@ -221,6 +249,13 @@ public class OwnerMessService {
         }
 
         Mess updatedMess = messRepository.save(mess);
+        if (shouldTriggerOpenNotification) {
+            try {
+                notificationService.createMessOpenedNotifications(updatedMess);
+            } catch (Exception e) {
+                log.error("Failed to generate mess-opened notifications for mess id={}: {}", updatedMess.getId(), e.getMessage(), e);
+            }
+        }
         log.info("Successfully updated profile for mess id={}", updatedMess.getId());
         return MessOwnerResponse.fromEntity(updatedMess);
     }
@@ -232,6 +267,10 @@ public class OwnerMessService {
     public MessOwnerResponse updateMessTimings(Long ownerId, Long messId, boolean isAdmin, UpdateMessTimingsRequest request) {
         log.info("Updating mess timings: ownerId={}, messId={}, isAdmin={}", ownerId, messId, isAdmin);
         Mess mess = resolveTargetMess(ownerId, messId, isAdmin, "update timings for");
+
+        if (mess.getStatus() == MessStatus.REMOVED) {
+            throw new BadRequestException("This mess listing has been removed by an administrator and cannot be modified.");
+        }
 
         String breakfast = request.getEffectiveBreakfast();
         String lunch = request.getEffectiveLunch();
@@ -276,6 +315,10 @@ public class OwnerMessService {
         log.info("Updating mess amenities: ownerId={}, messId={}, isAdmin={}", ownerId, messId, isAdmin);
         Mess mess = resolveTargetMess(ownerId, messId, isAdmin, "update amenities for");
 
+        if (mess.getStatus() == MessStatus.REMOVED) {
+            throw new BadRequestException("This mess listing has been removed by an administrator and cannot be modified.");
+        }
+
         Set<Facility> facilities = resolveFacilities(request.getFacilityIds(), request.getAmenities());
         mess.setFacilities(facilities);
 
@@ -295,6 +338,9 @@ public class OwnerMessService {
         log.info("Submitting mess for verification: ownerId={}, messId={}, isAdmin={}", ownerId, messId, isAdmin);
         Mess mess = resolveTargetMess(ownerId, messId, isAdmin, "submit for verification");
 
+        if (mess.getStatus() == MessStatus.REMOVED) {
+            throw new BadRequestException("This mess listing has been removed by an administrator and cannot be resubmitted.");
+        }
         if (mess.getStatus() == MessStatus.PENDING) {
             throw new BadRequestException("Mess listing is already submitted and pending admin verification.");
         }
@@ -302,7 +348,7 @@ public class OwnerMessService {
             throw new BadRequestException("Mess listing is already approved. Resubmission is not permitted.");
         }
         if (mess.getStatus() == MessStatus.SUSPENDED) {
-            throw new BadRequestException("Mess listing is currently suspended. Please contact administrative support.");
+            throw new BadRequestException("This mess is currently suspended by an administrator. Please submit a suspension review request instead.");
         }
         if (mess.getStatus() != MessStatus.DRAFT && mess.getStatus() != MessStatus.REJECTED) {
             throw new BadRequestException("Only listings in DRAFT or REJECTED status can be submitted for verification. Current status: " + mess.getStatus());
@@ -429,5 +475,62 @@ public class OwnerMessService {
         }
 
         return facilities;
+    }
+
+    /**
+     * Submits an owner request for administrative review of a suspended mess listing.
+     * Enforces ownership, active SUSPENDED status, and prevents duplicate pending requests.
+     */
+    @Transactional
+    public SuspensionReviewResponse requestSuspensionReview(Long ownerId, RequestSuspensionReviewRequest request, boolean isAdmin) {
+        Long targetMessId = (request != null) ? request.getMessId() : null;
+        Mess mess = resolveTargetMess(ownerId, targetMessId, isAdmin, "request suspension review for");
+
+        if (mess.getStatus() == MessStatus.REMOVED) {
+            throw new BadRequestException("Cannot request suspension review: This mess listing has been permanently removed.");
+        }
+        if (mess.getStatus() != MessStatus.SUSPENDED) {
+            throw new BadRequestException("Suspension review can only be requested for suspended mess listings. Current status: " + mess.getStatus());
+        }
+
+        boolean hasPending = suspensionReviewRequestRepository.existsByMessIdAndStatus(mess.getId(), SuspensionReviewStatus.PENDING);
+        if (hasPending) {
+            throw new BadRequestException("A suspension review request is already pending administrator review.");
+        }
+
+        SuspensionReviewRequest reviewRequest = SuspensionReviewRequest.builder()
+                .mess(mess)
+                .owner(mess.getOwner())
+                .explanation(request != null && request.getExplanation() != null ? request.getExplanation().trim() : null)
+                .status(SuspensionReviewStatus.PENDING)
+                .build();
+
+        SuspensionReviewRequest saved = suspensionReviewRequestRepository.save(reviewRequest);
+        log.info("Owner id={} submitted suspension review request id={} for mess id={}", ownerId, saved.getId(), mess.getId());
+        return SuspensionReviewResponse.fromEntity(saved);
+    }
+
+    /**
+     * Retrieves suspension review requests submitted for the authenticated owner's mess.
+     */
+    @Transactional(readOnly = true)
+    public List<SuspensionReviewResponse> getOwnerSuspensionReviews(Long ownerId, Long messId, boolean isAdmin) {
+        Mess mess = resolveTargetMess(ownerId, messId, isAdmin, "view suspension reviews for");
+        List<SuspensionReviewRequest> requests = suspensionReviewRequestRepository.findByMessIdOrderByCreatedAtDesc(mess.getId());
+        return requests.stream().map(SuspensionReviewResponse::fromEntity).toList();
+    }
+
+    private void validateCoordinates(BigDecimal latitude, BigDecimal longitude) {
+        if (latitude != null || longitude != null) {
+            if (latitude == null || longitude == null) {
+                throw new BadRequestException("Latitude and longitude must both be provided together");
+            }
+            if (latitude.compareTo(BigDecimal.valueOf(-90.0)) < 0 || latitude.compareTo(BigDecimal.valueOf(90.0)) > 0) {
+                throw new BadRequestException("Latitude must be between -90.0 and 90.0");
+            }
+            if (longitude.compareTo(BigDecimal.valueOf(-180.0)) < 0 || longitude.compareTo(BigDecimal.valueOf(180.0)) > 0) {
+                throw new BadRequestException("Longitude must be between -180.0 and 180.0");
+            }
+        }
     }
 }

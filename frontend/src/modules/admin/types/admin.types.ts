@@ -1,4 +1,4 @@
-export type MessStatus = 'Approved' | 'Pending' | 'Rejected' | 'Under Review' | 'Suspended';
+export type MessStatus = 'Approved' | 'Pending' | 'Rejected' | 'Under Review' | 'Suspended' | 'Removed';
 export type FoodType = 'Pure Veg' | 'Veg & Non-Veg' | 'Jain Friendly';
 export type OperatingStatus = 'Open' | 'Closed' | 'Temporary Closure';
 
@@ -10,6 +10,8 @@ export interface Mess {
   ownerEmail: string;
   address: string;
   area: string;
+  latitude?: number;
+  longitude?: number;
   foodType: FoodType;
   monthlyPrice: number;
   dailyPrice: number;
@@ -29,6 +31,7 @@ export interface Mess {
   features: string[];
   capacity: number;
   rejectionReason?: string;
+  removalReason?: string;
 }
 
 export type UserRole = 'Student' | 'Mess Owner' | 'Admin';

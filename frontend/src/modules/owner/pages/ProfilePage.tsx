@@ -19,11 +19,14 @@ import {
   Search,
   AlertCircle,
   RefreshCw,
+  Crosshair,
 } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from 'react-leaflet';
+import { useOutletContext } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { useAuth } from '../../../context/AuthContext';
+import type { OwnerOutletContextType } from '../layouts/OwnerLayout';
 import {
   getOwnerProfileApi,
   updateOwnerProfileApi,
@@ -39,6 +42,7 @@ import {
   isValidCoordinates,
   POPULAR_PUNE_AREAS,
 } from '../../../utils/geocoding';
+import { getCurrentDeviceLocation } from '../../../utils/geolocation';
 import './ProfilePage.css';
 
 // Custom Map Marker Pin for Mess Owner Location
@@ -88,6 +92,7 @@ const MapEventsHandler: React.FC<{
 
 export const ProfilePage: React.FC = () => {
   const { user, updateProfile } = useAuth();
+  const outletCtx = useOutletContext<OwnerOutletContextType | null>();
   const isDemoOwner = user.email === 'rajesh.sharma@annapurnamess.com';
   const storageKey = `messmap_owner_profile_${user.id}`;
 
@@ -106,6 +111,7 @@ export const ProfilePage: React.FC = () => {
 
   // Track if this owner has an active mess profile
   const [hasMess, setHasMess] = useState<boolean>(() => {
+    if (outletCtx?.ownerMess) return true;
     if (user.messId) return true;
     if (isDemoOwner) return true;
     if (savedProfile?.messName) return true;
@@ -150,6 +156,7 @@ export const ProfilePage: React.FC = () => {
   const [geocodingStatus, setGeocodingStatus] = useState<string | null>(null);
   const [geocodingError, setGeocodingError] = useState<string | null>(null);
   const [isGeocoding, setIsGeocoding] = useState<boolean>(false);
+  const [isLocating, setIsLocating] = useState<boolean>(false);
 
   // Pricing & Description states
   const [monthlyPrice, setMonthlyPrice] = useState(savedProfile?.monthlyPrice || '3200');
@@ -259,6 +266,34 @@ export const ProfilePage: React.FC = () => {
     }
   }, [user.id, isDemoOwner]);
 
+  // Synchronize form fields whenever active owner mess is switched or loaded
+  useEffect(() => {
+    if (outletCtx?.ownerMess) {
+      setHasMess(true);
+      const m = outletCtx.ownerMess;
+      if (m.name) setMessName(m.name);
+      if (m.phone) setPhone(m.phone);
+      if (m.email) setEmail(m.email);
+      if (m.monthlyPrice != null) setMonthlyPrice(String(m.monthlyPrice));
+      if (m.dailyPrice != null) setDailyPrice(String(m.dailyPrice));
+      if (m.description) setDescription(m.description);
+      if (m.breakfastTiming) setBreakfastTiming(m.breakfastTiming);
+      if (m.lunchTiming) setLunchTiming(m.lunchTiming);
+      if (m.dinnerTiming) setDinnerTiming(m.dinnerTiming);
+      if (m.amenities && m.amenities.length > 0) {
+        setAmenities(m.amenities);
+      }
+      setLocation((prev) => ({
+        address: m.address || prev.address,
+        area: m.area || prev.area,
+        city: m.city || prev.city,
+        pincode: m.pincode || prev.pincode,
+        latitude: m.latitude != null ? Number(m.latitude) : prev.latitude,
+        longitude: m.longitude != null ? Number(m.longitude) : prev.longitude,
+      }));
+    }
+  }, [outletCtx?.ownerMess]);
+
   const commonAmenities = [
     'RO Filtered Water',
     'Unlimited Roti / Rice',
@@ -324,6 +359,25 @@ export const ProfilePage: React.FC = () => {
       setGeocodingStatus(null);
     } finally {
       setIsGeocoding(false);
+    }
+  };
+
+  // Retrieve device coordinates using resilient browser Geolocation API
+  const handleUseCurrentLocation = async () => {
+    setIsLocating(true);
+    setGeocodingError(null);
+    try {
+      const result = await getCurrentDeviceLocation();
+      if (result.success && result.coords) {
+        handlePinMoved(result.coords.latitude, result.coords.longitude);
+      } else {
+        const fullMsg = result.recoveryTip ? `${result.message} ${result.recoveryTip}` : result.message;
+        setGeocodingError(fullMsg);
+      }
+    } catch (err: any) {
+      setGeocodingError(err?.message || 'Unable to detect device location.');
+    } finally {
+      setIsLocating(false);
     }
   };
 
@@ -463,6 +517,14 @@ export const ProfilePage: React.FC = () => {
       }
     } catch (err: any) {
       console.warn('Backend sync warning:', err.message);
+    }
+
+    if (outletCtx?.refreshOwnerMess) {
+      try {
+        await outletCtx.refreshOwnerMess();
+      } catch {
+        // ignore
+      }
     }
 
     setHasMess(true);
@@ -683,22 +745,41 @@ export const ProfilePage: React.FC = () => {
                 </p>
               </div>
               {isEditing && (
-                <button
-                  type="button"
-                  onClick={() => handleAddressGeocode()}
-                  disabled={isGeocoding}
-                  className="btn btn-secondary"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '6px 12px',
-                    fontSize: '0.8rem',
-                  }}
-                >
-                  {isGeocoding ? <RefreshCw size={14} className="spin" /> : <Search size={14} />}
-                  Find on Map
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleUseCurrentLocation()}
+                    disabled={isLocating || isGeocoding}
+                    className="btn btn-outline"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '6px 12px',
+                      fontSize: '0.8rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {isLocating ? <RefreshCw size={14} className="spin" /> : <Crosshair size={14} color="var(--primary)" />}
+                    {isLocating ? 'Detecting Location...' : 'Use My Current Location'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAddressGeocode()}
+                    disabled={isLocating || isGeocoding}
+                    className="btn btn-secondary"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '6px 12px',
+                      fontSize: '0.8rem',
+                    }}
+                  >
+                    {isGeocoding ? <RefreshCw size={14} className="spin" /> : <Search size={14} />}
+                    Find on Map
+                  </button>
+                </div>
               )}
             </div>
 

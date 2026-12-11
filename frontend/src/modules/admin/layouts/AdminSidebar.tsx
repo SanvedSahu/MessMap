@@ -11,11 +11,12 @@ import {
   ChevronRight,
   MapPin,
   ShieldCheck,
+  RotateCcw,
   LogOut,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 
-export type AdminTab = 'dashboard' | 'messes' | 'users' | 'reviews' | 'reports' | 'settings';
+export type AdminTab = 'dashboard' | 'messes' | 'suspension-reviews' | 'users' | 'reviews' | 'reports' | 'settings';
 
 interface AdminSidebarProps {
   currentTab: AdminTab;
@@ -24,6 +25,7 @@ interface AdminSidebarProps {
   onToggleCollapse: () => void;
   pendingMessesCount: number;
   openComplaintsCount: number;
+  pendingSuspensionReviewsCount?: number;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -35,6 +37,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onToggleCollapse,
   pendingMessesCount,
   openComplaintsCount,
+  pendingSuspensionReviewsCount = 0,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -53,6 +56,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       icon: <Utensils size={20} />,
       badge: pendingMessesCount > 0 ? pendingMessesCount : undefined,
       badgeColor: 'warning',
+    },
+    {
+      id: 'suspension-reviews' as AdminTab,
+      label: 'Suspension Reviews',
+      icon: <RotateCcw size={20} />,
+      badge: pendingSuspensionReviewsCount > 0 ? pendingSuspensionReviewsCount : undefined,
+      badgeColor: 'danger',
     },
     {
       id: 'users' as AdminTab,
@@ -314,8 +324,29 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
               </button>
             </div>
           ) : (
-            <div style={{ display: 'flex', justifyContent: 'center' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
               <span className="status-dot active" title="System Online" />
+              <button
+                onClick={() => {
+                  logout();
+                  navigate('/');
+                }}
+                className="btn btn-outline btn-sm"
+                style={{
+                  width: '36px',
+                  height: '36px',
+                  padding: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'var(--danger)',
+                  borderColor: 'var(--danger-border)',
+                }}
+                title="Sign Out of Admin"
+                aria-label="Sign Out of Admin"
+              >
+                <LogOut size={16} />
+              </button>
             </div>
           )}
         </div>

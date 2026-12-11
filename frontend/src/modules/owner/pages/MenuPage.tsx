@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate, useLocation, useSearchParams, useOutletContext } from 'react-router-dom';
 import {
   UtensilsCrossed,
   Plus,
@@ -13,6 +13,12 @@ import {
   CreditCard,
   Save,
   Store,
+  AlertCircle,
+  Coffee,
+  Sun,
+  Moon,
+  Calendar,
+  Loader2,
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import {
@@ -21,8 +27,16 @@ import {
   updateMenuItemApi,
   deleteMenuItemApi,
   updateMessPricingApi,
+  getOwnerDailyMenuApi,
+  updateDailyMealMenuApi,
+  type OwnerMessProfileResponse,
 } from '../../../api/ownerApi';
 import './MenuPage.css';
+
+interface MenuOutletContextType {
+  ownerMess?: OwnerMessProfileResponse | null;
+  loadingMess?: boolean;
+}
 
 interface MenuItem {
   id: string;
@@ -127,12 +141,26 @@ const initialMenuItems: MenuItem[] = [
 
 export const MenuPage: React.FC = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const outletCtx = useOutletContext<MenuOutletContextType | null>();
+  const liveMess = outletCtx?.ownerMess;
+  const loadingMess = outletCtx?.loadingMess;
+
   const { user } = useAuth();
   const isDemoOwner = user.email === 'rajesh.sharma@annapurnamess.com' || user.messId === 'MESS-101';
   const storageKey = `messmap_owner_menu_items_${user.id}`;
 
-  const [hasMess, setHasMess] = useState<boolean>(() => !!user.messId || isDemoOwner);
-  const [activeTab, setActiveTab] = useState<'all' | 'breakfast' | 'lunch' | 'snacks' | 'dinner'>('lunch');
+  const [hasMess, setHasMess] = useState<boolean>(() => !!(liveMess || user.messId || isDemoOwner));
+  const activeMessId = liveMess?.id && !String(liveMess.id).startsWith('MESS-') ? Number(liveMess.id) : undefined;
+
+  useEffect(() => {
+    if (liveMess || user.messId || isDemoOwner) {
+      setHasMess(true);
+    }
+  }, [liveMess, user.messId, isDemoOwner]);
+
+  const [activeTab, setActiveTab] = useState<'all' | 'breakfast' | 'lunch' | 'snacks' | 'dinner'>('all');
   const [menuItems, setMenuItems] = useState<MenuItem[]>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
@@ -146,6 +174,8 @@ export const MenuPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingDish, setEditingDish] = useState<MenuItem | null>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Pricing form states
   const [breakfastPrice, setBreakfastPrice] = useState<number>(40);
@@ -155,6 +185,18 @@ export const MenuPage: React.FC = () => {
   const [monthlyPrice, setMonthlyPrice] = useState<number>(3200);
   const [isSavingPricing, setIsSavingPricing] = useState(false);
 
+  // Daily Meal Menu (Weekly Schedule) state
+  const weekDaysList = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const [selectedScheduleDay, setSelectedScheduleDay] = useState<string>('Monday');
+  const [dailyBreakfast, setDailyBreakfast] = useState<string>('');
+  const [initialBreakfast, setInitialBreakfast] = useState<string>('');
+  const [dailyLunch, setDailyLunch] = useState<string>('');
+  const [initialLunch, setInitialLunch] = useState<string>('');
+  const [dailyDinner, setDailyDinner] = useState<string>('');
+  const [initialDinner, setInitialDinner] = useState<string>('');
+  const [loadingDailyMenu, setLoadingDailyMenu] = useState<boolean>(false);
+  const [savingMeal, setSavingMeal] = useState<'BREAKFAST' | 'LUNCH' | 'DINNER' | null>(null);
+
   // Form states for Add/Edit Dish
   const [dishName, setDishName] = useState('');
   const [dishDesc, setDishDesc] = useState('');
@@ -162,6 +204,7 @@ export const MenuPage: React.FC = () => {
   const [dishPrice, setDishPrice] = useState(80);
   const [dishDiet, setDishDiet] = useState<'veg' | 'non-veg'>('veg');
   const [dishIsSpecial, setDishIsSpecial] = useState(false);
+  const [isSavingDish, setIsSavingDish] = useState(false);
 
   const saveToStorage = (items: MenuItem[]) => {
     try {
@@ -176,11 +219,16 @@ export const MenuPage: React.FC = () => {
     setTimeout(() => setSuccessToast(null), 3000);
   };
 
-  // Fetch menu and pricing from backend on mount
+  const showErrorToast = (msg: string) => {
+    setErrorToast(msg);
+    setTimeout(() => setErrorToast(null), 4000);
+  };
+
+  // Fetch menu and pricing from backend on mount or when active mess changes
   useEffect(() => {
     const token = localStorage.getItem('messmap_auth_token');
     if (token) {
-      getOwnerMenuApi(token)
+      getOwnerMenuApi(token, activeMessId)
         .then((res) => {
           if (res?.data) {
             setHasMess(true);
@@ -213,7 +261,7 @@ export const MenuPage: React.FC = () => {
             err.message &&
             (err.message.includes('not found') || err.message.includes('No mess'))
           ) {
-            if (!isDemoOwner) {
+            if (!isDemoOwner && !liveMess) {
               setHasMess(false);
             }
           } else {
@@ -221,7 +269,7 @@ export const MenuPage: React.FC = () => {
           }
         });
     }
-  }, [user.id, isDemoOwner]);
+  }, [user.id, isDemoOwner, activeMessId, liveMess]);
 
   const handleSavePricing = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -230,6 +278,7 @@ export const MenuPage: React.FC = () => {
     if (token) {
       try {
         await updateMessPricingApi(token, {
+          messId: activeMessId,
           breakfastPrice: Number(breakfastPrice),
           lunchPrice: Number(lunchPrice),
           dinnerPrice: Number(dinnerPrice),
@@ -246,6 +295,90 @@ export const MenuPage: React.FC = () => {
     } else {
       showToast('Pricing saved locally (offline mode).');
       setIsSavingPricing(false);
+    }
+  };
+
+  // Fetch daily menu for selected day from backend
+  useEffect(() => {
+    const token = localStorage.getItem('messmap_auth_token');
+    if (!token) return;
+
+    let isCurrent = true;
+    setLoadingDailyMenu(true);
+
+    getOwnerDailyMenuApi(token, activeMessId, selectedScheduleDay)
+      .then((res) => {
+        if (!isCurrent) return;
+        if (res?.data) {
+          const b = res.data.breakfast || '';
+          const l = res.data.lunch || '';
+          const d = res.data.dinner || '';
+          setDailyBreakfast(b);
+          setInitialBreakfast(b);
+          setDailyLunch(l);
+          setInitialLunch(l);
+          setDailyDinner(d);
+          setInitialDinner(d);
+        } else {
+          setDailyBreakfast('');
+          setInitialBreakfast('');
+          setDailyLunch('');
+          setInitialLunch('');
+          setDailyDinner('');
+          setInitialDinner('');
+        }
+      })
+      .catch((err) => {
+        if (!isCurrent) return;
+        console.warn('Backend daily menu fetch note:', err.message);
+      })
+      .finally(() => {
+        if (isCurrent) setLoadingDailyMenu(false);
+      });
+
+    return () => {
+      isCurrent = false;
+    };
+  }, [activeMessId, selectedScheduleDay]);
+
+  const handleSaveDailyMeal = async (mealType: 'BREAKFAST' | 'LUNCH' | 'DINNER') => {
+    const dishes =
+      mealType === 'BREAKFAST'
+        ? dailyBreakfast
+        : mealType === 'LUNCH'
+        ? dailyLunch
+        : dailyDinner;
+
+    if (!dishes.trim()) {
+      showErrorToast(`Please enter at least one dish for ${mealType.toLowerCase()}.`);
+      return;
+    }
+
+    const token = localStorage.getItem('messmap_auth_token');
+    if (!token) {
+      showErrorToast('You must be signed in to save daily meal menus.');
+      return;
+    }
+
+    setSavingMeal(mealType);
+    try {
+      await updateDailyMealMenuApi(token, {
+        messId: activeMessId,
+        dayOfWeek: selectedScheduleDay,
+        mealType,
+        dishes: dishes.trim(),
+      });
+
+      if (mealType === 'BREAKFAST') setInitialBreakfast(dishes.trim());
+      if (mealType === 'LUNCH') setInitialLunch(dishes.trim());
+      if (mealType === 'DINNER') setInitialDinner(dishes.trim());
+
+      showToast(`Saved ${selectedScheduleDay} ${mealType.toLowerCase()} menu to database! 🍛`);
+    } catch (err: any) {
+      console.error(`Failed to save ${mealType} menu:`, err);
+      showErrorToast(err?.message || `Failed to save ${mealType.toLowerCase()} menu.`);
+    } finally {
+      setSavingMeal(null);
     }
   };
 
@@ -275,20 +408,27 @@ export const MenuPage: React.FC = () => {
   const deleteItem = async (id: string) => {
     const target = menuItems.find((i) => i.id === id);
     if (window.confirm(`Are you sure you want to remove "${target?.name || 'this dish'}" from the menu?`)) {
-      setMenuItems((prev) => {
-        const updated = prev.filter((item) => item.id !== id);
-        saveToStorage(updated);
-        return updated;
-      });
-      showToast('Dish removed from menu.');
-
       const token = localStorage.getItem('messmap_auth_token');
       if (token && !id.startsWith('m_') && !isNaN(Number(id))) {
         try {
           await deleteMenuItemApi(token, Number(id));
-        } catch (err) {
-          console.warn('Backend menu delete warning:', err);
+          setMenuItems((prev) => {
+            const updated = prev.filter((item) => item.id !== id);
+            saveToStorage(updated);
+            return updated;
+          });
+          showToast('Dish removed from menu.');
+        } catch (err: any) {
+          console.error('Backend menu delete error:', err);
+          showErrorToast(err?.message || 'Failed to delete dish from database.');
         }
+      } else {
+        setMenuItems((prev) => {
+          const updated = prev.filter((item) => item.id !== id);
+          saveToStorage(updated);
+          return updated;
+        });
+        showToast('Dish removed from menu.');
       }
     }
   };
@@ -301,8 +441,36 @@ export const MenuPage: React.FC = () => {
     setDishPrice(80);
     setDishDiet('veg');
     setDishIsSpecial(false);
+    setModalError(null);
     setIsModalOpen(true);
   };
+
+  // Automatically open the Add New Dish modal if navigated with openAddModal state or ?action=add / ?action=add-item
+  const hasAutoOpenedRef = useRef(false);
+
+  useEffect(() => {
+    const stateObj = location.state as { openAddModal?: boolean } | null;
+    const actionParam = searchParams.get('action');
+    const hasAddActionParam = actionParam === 'add' || actionParam === 'add-item';
+    const shouldOpenAdd = Boolean(stateObj?.openAddModal || hasAddActionParam);
+    const messAvailable = hasMess || !!liveMess || !!user.messId || isDemoOwner;
+
+    if (shouldOpenAdd && !hasAutoOpenedRef.current && (!loadingMess || messAvailable)) {
+      hasAutoOpenedRef.current = true;
+      handleOpenAdd();
+
+      // Clear the trigger from location state / searchParams using replace: true
+      // This ensures browser back button and page refresh (F5) work cleanly without re-triggering
+      if (stateObj?.openAddModal) {
+        navigate(location.pathname, { replace: true, state: {} });
+      }
+      if (hasAddActionParam) {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('action');
+        setSearchParams(nextParams, { replace: true });
+      }
+    }
+  }, [location.state, searchParams, navigate, setSearchParams, loadingMess, hasMess, liveMess, user.messId, isDemoOwner]);
 
   const handleOpenEdit = (item: MenuItem) => {
     setEditingDish(item);
@@ -312,6 +480,7 @@ export const MenuPage: React.FC = () => {
     setDishPrice(item.price);
     setDishDiet(item.dietType);
     setDishIsSpecial(!!item.isSpecial);
+    setModalError(null);
     setIsModalOpen(true);
   };
 
@@ -320,31 +489,16 @@ export const MenuPage: React.FC = () => {
     if (!dishName.trim()) return;
 
     const token = localStorage.getItem('messmap_auth_token');
-    const backendMealType = dishMeal === 'snacks' ? 'SPECIAL' : (dishMeal.toUpperCase() as any);
+    const backendMealType = dishMeal.toUpperCase() as any;
 
-    if (editingDish) {
-      // Update existing
-      setMenuItems((prev) => {
-        const updated = prev.map((item) =>
-          item.id === editingDish.id
-            ? {
-                ...item,
-                name: dishName.trim(),
-                description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
-                mealType: dishMeal,
-                price: Number(dishPrice),
-                dietType: dishDiet,
-                isSpecial: dishIsSpecial,
-              }
-            : item
-        );
-        saveToStorage(updated);
-        return updated;
-      });
+    setIsSavingDish(true);
+    setModalError(null);
 
-      if (token && !editingDish.id.startsWith('m_') && !isNaN(Number(editingDish.id))) {
-        try {
-          await updateMenuItemApi(token, Number(editingDish.id), {
+    try {
+      if (editingDish) {
+        // Update existing
+        if (token && !editingDish.id.startsWith('m_') && !isNaN(Number(editingDish.id))) {
+          const res = await updateMenuItemApi(token, Number(editingDish.id), {
             dishName: dishName.trim(),
             name: dishName.trim(),
             description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
@@ -352,17 +506,51 @@ export const MenuPage: React.FC = () => {
             price: Number(dishPrice),
             isSpecial: dishIsSpecial,
           });
-        } catch (err) {
-          console.warn('Backend update dish warning:', err);
+
+          const updatedServerItem = res?.data;
+          setMenuItems((prev) => {
+            const updated = prev.map((item) =>
+              item.id === editingDish.id
+                ? {
+                    ...item,
+                    name: updatedServerItem?.name || updatedServerItem?.dishName || dishName.trim(),
+                    description: updatedServerItem?.description || dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
+                    mealType: (updatedServerItem?.mealType ? updatedServerItem.mealType.toLowerCase() : dishMeal) as any,
+                    price: updatedServerItem?.price != null ? Number(updatedServerItem.price) : Number(dishPrice),
+                    dietType: dishDiet,
+                    isSpecial: updatedServerItem?.isSpecial != null ? !!updatedServerItem.isSpecial : dishIsSpecial,
+                  }
+                : item
+            );
+            saveToStorage(updated);
+            return updated;
+          });
+        } else {
+          setMenuItems((prev) => {
+            const updated = prev.map((item) =>
+              item.id === editingDish.id
+                ? {
+                    ...item,
+                    name: dishName.trim(),
+                    description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
+                    mealType: dishMeal,
+                    price: Number(dishPrice),
+                    dietType: dishDiet,
+                    isSpecial: dishIsSpecial,
+                  }
+                : item
+            );
+            saveToStorage(updated);
+            return updated;
+          });
         }
-      }
-      showToast(`Updated "${dishName.trim()}" successfully! 🍲`);
-    } else {
-      // Add new
-      let newId = `m_${Date.now()}`;
-      if (token) {
-        try {
+        showToast(`Updated "${dishName.trim()}" successfully! 🍲`);
+        setIsModalOpen(false);
+      } else {
+        // Add new item
+        if (token) {
           const res = await createMenuItemApi(token, {
+            messId: activeMessId,
             dishName: dishName.trim(),
             name: dishName.trim(),
             description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
@@ -372,36 +560,78 @@ export const MenuPage: React.FC = () => {
             isSpecial: dishIsSpecial,
             dayOfWeek: 'MONDAY',
           });
-          if (res?.data?.id) {
-            newId = String(res.data.id);
+
+          if (!res?.data?.id) {
+            throw new Error(res?.message || 'Failed to save menu item to database.');
           }
-        } catch (err) {
-          console.warn('Backend create dish warning, using local id:', err);
+
+          const savedItem: MenuItem = {
+            id: String(res.data.id),
+            name: res.data.name || res.data.dishName || dishName.trim(),
+            description: res.data.description || dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
+            mealType: (res.data.mealType ? res.data.mealType.toLowerCase() : dishMeal) as any,
+            price: Number(res.data.price) || Number(dishPrice),
+            dietType: dishDiet,
+            isAvailable: res.data.isAvailable !== false,
+            isSpecial: !!res.data.isSpecial,
+          };
+
+          setMenuItems((prev) => {
+            const updated = [savedItem, ...prev];
+            saveToStorage(updated);
+            return updated;
+          });
+
+          if (activeTab !== 'all' && activeTab !== dishMeal) {
+            setActiveTab(dishMeal);
+          }
+
+          showToast(`Added "${savedItem.name}" to the menu! ✨`);
+          setIsModalOpen(false);
+        } else if (isDemoOwner) {
+          const newItem: MenuItem = {
+            id: `m_${Date.now()}`,
+            name: dishName.trim(),
+            description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
+            mealType: dishMeal,
+            price: Number(dishPrice),
+            dietType: dishDiet,
+            isAvailable: true,
+            isSpecial: dishIsSpecial,
+          };
+          setMenuItems((prev) => {
+            const updated = [newItem, ...prev];
+            saveToStorage(updated);
+            return updated;
+          });
+          if (activeTab !== 'all' && activeTab !== dishMeal) {
+            setActiveTab(dishMeal);
+          }
+          showToast(`Added "${newItem.name}" to demo menu! ✨`);
+          setIsModalOpen(false);
+        } else {
+          throw new Error('You must be logged in to save menu items.');
         }
       }
-
-      const newItem: MenuItem = {
-        id: newId,
-        name: dishName.trim(),
-        description: dishDesc.trim() || 'Prepared fresh daily with finest ingredients.',
-        mealType: dishMeal,
-        price: Number(dishPrice),
-        dietType: dishDiet,
-        isAvailable: true,
-        isSpecial: dishIsSpecial,
-      };
-      setMenuItems((prev) => {
-        const updated = [newItem, ...prev];
-        saveToStorage(updated);
-        return updated;
-      });
-      showToast(`Added "${newItem.name}" to the menu! ✨`);
+    } catch (err: any) {
+      console.error('Failed to save menu item:', err);
+      const errorMsg = err?.message || 'Failed to save menu item. Please try again.';
+      setModalError(errorMsg);
+      showErrorToast(errorMsg);
+    } finally {
+      setIsSavingDish(false);
     }
-
-    setIsModalOpen(false);
   };
 
-  if (!hasMess) {
+  if (loadingMess && !hasMess && !liveMess && !user.messId && !isDemoOwner) {
+    return (
+      <div className="menu-page-container" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: '300px' }}>
+        <p style={{ color: 'var(--text-muted)' }}>Loading menu and mess profile...</p>
+      </div>
+    );
+  }
+
+  if (!hasMess && !loadingMess && !liveMess && !user.messId && !isDemoOwner) {
     return (
       <div className="menu-page-container">
         <div
@@ -501,6 +731,25 @@ export const MenuPage: React.FC = () => {
         </div>
       )}
 
+      {errorToast && (
+        <div style={{
+          backgroundColor: '#fef2f2',
+          border: '1px solid #fecaca',
+          color: '#991b1b',
+          padding: '0.75rem 1.25rem',
+          borderRadius: 'var(--radius-md)',
+          marginBottom: '1rem',
+          fontWeight: 700,
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          boxShadow: 'var(--shadow-sm)',
+        }}>
+          <AlertCircle size={18} color="#dc2626" />
+          <span>{errorToast}</span>
+        </div>
+      )}
+
       {/* Top Banner and Actions */}
       <div className="menu-header-bar">
         <div>
@@ -590,6 +839,217 @@ export const MenuPage: React.FC = () => {
             />
           </div>
         </form>
+      </section>
+
+      {/* SECTION: MANAGE DAILY MENUS (WEEKLY SCHEDULE) */}
+      <section className="card" style={{ marginBottom: '1.75rem', padding: '1.5rem', border: '1.5px solid var(--border-color)', boxShadow: 'var(--shadow-sm)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ width: '40px', height: '40px', borderRadius: 'var(--radius-md)', background: 'var(--primary-light)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Calendar size={22} color="var(--primary)" />
+            </div>
+            <div>
+              <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
+                Manage Daily Meal Menus
+              </h3>
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
+                Enter and update dishes for Monday through Sunday. These dishes persist in the database and display dynamically to students.
+              </p>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {loadingDailyMenu && (
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Loader2 size={14} className="animate-spin" /> Loading schedule...
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Day Selector Pills */}
+        <div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: '8px', marginBottom: '1.5rem' }}>
+          {weekDaysList.map((day) => {
+            const active = selectedScheduleDay === day;
+            return (
+              <button
+                key={day}
+                type="button"
+                onClick={() => setSelectedScheduleDay(day)}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: 'var(--radius-md)',
+                  fontSize: '0.88rem',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  border: active ? '1.5px solid var(--primary)' : '1px solid var(--border-color)',
+                  background: active ? 'var(--primary-light)' : '#ffffff',
+                  color: active ? 'var(--primary-dark)' : 'var(--text-muted)',
+                  cursor: 'pointer',
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                {day}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 3 Meal Cards Grid */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1.25rem' }}>
+          {/* Breakfast Card */}
+          <div style={{ background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '1.25rem', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: 'var(--warning-dark)' }}>
+                <Coffee size={18} />
+                <span>Breakfast (07:30 – 10:00 AM)</span>
+              </div>
+              {dailyBreakfast !== initialBreakfast ? (
+                <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>Unsaved Changes</span>
+              ) : !dailyBreakfast.trim() ? (
+                <span className="badge" style={{ fontSize: '0.7rem', background: '#f1f5f9', color: '#64748b' }}>Not Set</span>
+              ) : (
+                <span className="badge badge-green" style={{ fontSize: '0.7rem' }}>
+                  <CheckCircle2 size={11} /> Saved
+                </span>
+              )}
+            </div>
+
+            <label style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              Dishes served on {selectedScheduleDay}:
+            </label>
+            <textarea
+              rows={3}
+              placeholder="e.g. Kanda Poha, Boiled Eggs, Sprouts, Masala Chai"
+              value={dailyBreakfast}
+              onChange={(e) => setDailyBreakfast(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border-color)',
+                backgroundColor: '#ffffff',
+                color: 'var(--text-main)',
+                fontSize: '0.88rem',
+                resize: 'vertical',
+                marginBottom: '1rem',
+              }}
+            />
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => handleSaveDailyMeal('BREAKFAST')}
+              disabled={savingMeal === 'BREAKFAST' || dailyBreakfast === initialBreakfast || !dailyBreakfast.trim()}
+              style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+            >
+              <Save size={14} />
+              {savingMeal === 'BREAKFAST' ? 'Saving...' : 'Save Breakfast'}
+            </button>
+          </div>
+
+          {/* Lunch Card */}
+          <div style={{ background: 'var(--primary-light)', border: '1px solid var(--success-border)', borderRadius: 'var(--radius-md)', padding: '1.25rem', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: 'var(--primary-dark)' }}>
+                <Sun size={18} />
+                <span>Lunch Thali (12:15 – 03:00 PM)</span>
+              </div>
+              {dailyLunch !== initialLunch ? (
+                <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>Unsaved Changes</span>
+              ) : !dailyLunch.trim() ? (
+                <span className="badge" style={{ fontSize: '0.7rem', background: '#f1f5f9', color: '#64748b' }}>Not Set</span>
+              ) : (
+                <span className="badge badge-green" style={{ fontSize: '0.7rem' }}>
+                  <CheckCircle2 size={11} /> Saved
+                </span>
+              )}
+            </div>
+
+            <label style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              Dishes served on {selectedScheduleDay}:
+            </label>
+            <textarea
+              rows={3}
+              placeholder="e.g. Dal Makhani, Shahi Paneer, Jeera Rice, Hot Phulkas, Kheer"
+              value={dailyLunch}
+              onChange={(e) => setDailyLunch(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border-color)',
+                backgroundColor: '#ffffff',
+                color: 'var(--text-main)',
+                fontSize: '0.88rem',
+                resize: 'vertical',
+                marginBottom: '1rem',
+              }}
+            />
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => handleSaveDailyMeal('LUNCH')}
+              disabled={savingMeal === 'LUNCH' || dailyLunch === initialLunch || !dailyLunch.trim()}
+              style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+            >
+              <Save size={14} />
+              {savingMeal === 'LUNCH' ? 'Saving...' : 'Save Lunch'}
+            </button>
+          </div>
+
+          {/* Dinner Card */}
+          <div style={{ background: 'var(--bg-card-subtle)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '1.25rem', display: 'flex', flexDirection: 'column' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#4338ca' }}>
+                <Moon size={18} />
+                <span>Dinner Thali (07:30 – 10:15 PM)</span>
+              </div>
+              {dailyDinner !== initialDinner ? (
+                <span className="badge badge-warning" style={{ fontSize: '0.7rem' }}>Unsaved Changes</span>
+              ) : !dailyDinner.trim() ? (
+                <span className="badge" style={{ fontSize: '0.7rem', background: '#f1f5f9', color: '#64748b' }}>Not Set</span>
+              ) : (
+                <span className="badge badge-green" style={{ fontSize: '0.7rem' }}>
+                  <CheckCircle2 size={11} /> Saved
+                </span>
+              )}
+            </div>
+
+            <label style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              Dishes served on {selectedScheduleDay}:
+            </label>
+            <textarea
+              rows={3}
+              placeholder="e.g. Egg Curry, Shev Bhaji, Dal Tadka, Rice, Chapati"
+              value={dailyDinner}
+              onChange={(e) => setDailyDinner(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border-color)',
+                backgroundColor: '#ffffff',
+                color: 'var(--text-main)',
+                fontSize: '0.88rem',
+                resize: 'vertical',
+                marginBottom: '1rem',
+              }}
+            />
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => handleSaveDailyMeal('DINNER')}
+              disabled={savingMeal === 'DINNER' || dailyDinner === initialDinner || !dailyDinner.trim()}
+              style={{ marginTop: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+            >
+              <Save size={14} />
+              {savingMeal === 'DINNER' ? 'Saving...' : 'Save Dinner'}
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* Control bar: Tabs & Search */}
@@ -725,18 +1185,42 @@ export const MenuPage: React.FC = () => {
 
       {/* Add / Edit Dish Modal */}
       {isModalOpen && (
-        <div className="modal-backdrop">
-          <div className="modal-card">
+        <div className="modal-backdrop" onClick={() => setIsModalOpen(false)} id="modal-add-dish">
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">
                 {editingDish ? `Edit "${editingDish.name}"` : 'Add New Dish to Menu'}
               </h3>
-              <button className="modal-close-btn" onClick={() => setIsModalOpen(false)}>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setIsModalOpen(false)}
+                aria-label="Close modal"
+              >
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={handleSaveDish} className="modal-form">
+              {modalError && (
+                <div style={{
+                  backgroundColor: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  color: '#991b1b',
+                  padding: '0.75rem 1rem',
+                  borderRadius: 'var(--radius-md)',
+                  marginBottom: '1rem',
+                  fontSize: '0.88rem',
+                  fontWeight: 600,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px'
+                }}>
+                  <AlertCircle size={18} color="#dc2626" />
+                  <span>{modalError}</span>
+                </div>
+              )}
+
               <div className="form-group">
                 <label className="form-label">Dish Name *</label>
                 <input
@@ -746,6 +1230,8 @@ export const MenuPage: React.FC = () => {
                   value={dishName}
                   onChange={(e) => setDishName(e.target.value)}
                   className="form-input"
+                  id="input-dish-name"
+                  autoFocus
                 />
               </div>
 
@@ -820,8 +1306,13 @@ export const MenuPage: React.FC = () => {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary">
-                  {editingDish ? 'Update Dish' : 'Save Dish'}
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  id="btn-save-dish"
+                  disabled={isSavingDish}
+                >
+                  {isSavingDish ? 'Saving...' : (editingDish ? 'Update Dish' : 'Save Dish')}
                 </button>
               </div>
             </form>
